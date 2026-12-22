@@ -2,6 +2,7 @@ package com.diego.infodispositivo;
 
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -12,18 +13,25 @@ import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.hardware.Sensor;
+import android.hardware.SensorManager;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.StatFs;
 import android.os.SystemClock;
+import android.telephony.TelephonyManager;
 import android.util.DisplayMetrics;
+import android.util.Size;
 import android.view.Display;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -32,9 +40,14 @@ import android.widget.Toast;
 import java.io.BufferedReader;
 import java.io.FileReader;
 import java.lang.reflect.Method;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 public class MainActivity extends Activity {
 
@@ -43,23 +56,52 @@ public class MainActivity extends Activity {
     private static final int ACCENT = Color.parseColor("#4FC3F7");
     private static final int TEXT = Color.parseColor("#ECEFF1");
     private static final int MUTED = Color.parseColor("#90A4AE");
+    private static final String[] TABS = {"Dispositivo", "Sistema", "Tela", "Bateria", "Sensores"};
 
-    private final List<String[]> sections = new ArrayList<>();
-    private String reportText = "";
+    // aba -> lista de seções; seção = [título, "chave\u0001valor", ...]
+    private final Map<String, List<String[]>> tabs = new LinkedHashMap<>();
+    private String currentTab = TABS[0];
+    private LinearLayout content;
+    private final List<Button> tabButtons = new ArrayList<>();
+    private BroadcastReceiver batteryReceiver;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         collectInfo();
         setContentView(buildUi());
+        showTab(currentTab);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        batteryReceiver = new BroadcastReceiver() {
+            @Override public void onReceive(Context c, Intent intent) {
+                updateBattery(intent);
+                if ("Bateria".equals(currentTab)) showTab(currentTab);
+            }
+        };
+        registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (batteryReceiver != null) {
+            unregisterReceiver(batteryReceiver);
+            batteryReceiver = null;
+        }
     }
 
     // ---------- coleta ----------
-    private void section(String title, String[]... rows) {
+    private void section(String tab, String title, String[]... rows) {
         List<String> flat = new ArrayList<>();
         flat.add(title);
         for (String[] r : rows) flat.add(r[0] + "\u0001" + r[1]);
-        sections.add(flat.toArray(new String[0]));
+        List<String[]> list = tabs.get(tab);
+        if (list == null) { list = new ArrayList<>(); tabs.put(tab, list); }
+        list.add(flat.toArray(new String[0]));
     }
 
     private static String[] row(String k, String v) {
@@ -67,8 +109,8 @@ public class MainActivity extends Activity {
     }
 
     private void collectInfo() {
-        // Aparelho
-        section("📱 Aparelho",
+        // ===== Dispositivo =====
+        section("Dispositivo", "📱 Aparelho",
                 row("Modelo", Build.MODEL),
                 row("Fabricante", capitalize(Build.MANUFACTURER)),
                 row("Marca", capitalize(Build.BRAND)),
@@ -77,7 +119,29 @@ public class MainActivity extends Activity {
                 row("Hardware", Build.HARDWARE),
                 row("Placa (board)", Build.BOARD));
 
-        // Sistema
+        ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+        ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+        am.getMemoryInfo(mi);
+        StringBuilder abis = new StringBuilder();
+        for (String a : Build.SUPPORTED_ABIS) {
+            if (abis.length() > 0) abis.append(", ");
+            abis.append(a);
+        }
+        section("Dispositivo", "⚙️ Processador e memória",
+                row("Arquitetura (ABI)", abis.toString()),
+                row("Núcleos de CPU", String.valueOf(Runtime.getRuntime().availableProcessors())),
+                row("RAM total", formatBytes(mi.totalMem)),
+                row("RAM livre", formatBytes(mi.availMem)));
+
+        StatFs stat = new StatFs(Environment.getDataDirectory().getPath());
+        section("Dispositivo", "💾 Armazenamento interno",
+                row("Total", formatBytes(stat.getTotalBytes())),
+                row("Livre", formatBytes(stat.getAvailableBytes())),
+                row("Usado", formatBytes(stat.getTotalBytes() - stat.getAvailableBytes())));
+
+        collectCameras();
+
+        // ===== Sistema =====
         String oneUi = oneUiVersion();
         List<String[]> sys = new ArrayList<>();
         sys.add(row("Android", Build.VERSION.RELEASE + "  (API " + Build.VERSION.SDK_INT + ")"));
@@ -90,47 +154,141 @@ public class MainActivity extends Activity {
         sys.add(row("Build", Build.DISPLAY));
         sys.add(row("Fingerprint", Build.FINGERPRINT));
         sys.add(row("Tempo ligado", formatUptime()));
-        section("🤖 Sistema", sys.toArray(new String[0][]));
+        section("Sistema", "🤖 Sistema", sys.toArray(new String[0][]));
 
-        // Tela
+        collectNetwork();
+
+        // ===== Tela =====
         DisplayMetrics dm = new DisplayMetrics();
         Display display = ((WindowManager) getSystemService(WINDOW_SERVICE)).getDefaultDisplay();
         display.getRealMetrics(dm);
         float refresh = display.getRefreshRate();
         double inches = Math.sqrt(Math.pow(dm.widthPixels / dm.xdpi, 2)
                 + Math.pow(dm.heightPixels / dm.ydpi, 2));
-        section("🖥️ Tela",
+        StringBuilder modes = new StringBuilder();
+        if (Build.VERSION.SDK_INT >= 23) {
+            for (Display.Mode m : display.getSupportedModes()) {
+                String r = trim(m.getRefreshRate()) + " Hz";
+                if (modes.indexOf(r) < 0) {
+                    if (modes.length() > 0) modes.append(", ");
+                    modes.append(r);
+                }
+            }
+        }
+        section("Tela", "🖥️ Tela",
                 row("Resolução", dm.widthPixels + " × " + dm.heightPixels + " px"),
                 row("Densidade", dm.densityDpi + " dpi  (" + trim(dm.density) + "x)"),
                 row("Taxa de atualização", trim(refresh) + " Hz"),
+                row("Modos suportados", modes.length() > 0 ? modes.toString() : trim(refresh) + " Hz"),
                 row("Tamanho aprox.", String.format(Locale.US, "%.1f\"", inches)),
                 row("Orientação", getResources().getConfiguration().orientation
                         == Configuration.ORIENTATION_LANDSCAPE ? "Paisagem" : "Retrato"));
 
-        // Processador e memória
-        ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
-        ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
-        am.getMemoryInfo(mi);
-        StringBuilder abis = new StringBuilder();
-        for (String a : Build.SUPPORTED_ABIS) {
-            if (abis.length() > 0) abis.append(", ");
-            abis.append(a);
-        }
-        section("⚙️ Processador e memória",
-                row("Arquitetura (ABI)", abis.toString()),
-                row("Núcleos de CPU", String.valueOf(Runtime.getRuntime().availableProcessors())),
-                row("RAM total", formatBytes(mi.totalMem)),
-                row("RAM livre", formatBytes(mi.availMem)));
-
-        // Armazenamento
-        StatFs stat = new StatFs(Environment.getDataDirectory().getPath());
-        section("💾 Armazenamento interno",
-                row("Total", formatBytes(stat.getTotalBytes())),
-                row("Livre", formatBytes(stat.getAvailableBytes())),
-                row("Usado", formatBytes(stat.getTotalBytes() - stat.getAvailableBytes())));
-
-        // Bateria
+        // ===== Bateria (ao vivo) =====
         Intent bat = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        updateBattery(bat);
+
+        // ===== Sensores =====
+        collectSensors();
+    }
+
+    private void collectCameras() {
+        try {
+            CameraManager cm = (CameraManager) getSystemService(CAMERA_SERVICE);
+            String[] ids = cm.getCameraIdList();
+            List<String[]> rows = new ArrayList<>();
+            rows.add(row("Quantidade", String.valueOf(ids.length)));
+            for (String id : ids) {
+                CameraCharacteristics cc = cm.getCameraCharacteristics(id);
+                Integer facing = cc.get(CameraCharacteristics.LENS_FACING);
+                String face = facing == null ? "?"
+                        : facing == CameraCharacteristics.LENS_FACING_BACK ? "Traseira"
+                        : facing == CameraCharacteristics.LENS_FACING_FRONT ? "Frontal" : "Externa";
+                Size size = cc.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE);
+                String desc = "—";
+                if (size != null) {
+                    double mp = size.getWidth() * (double) size.getHeight() / 1_000_000.0;
+                    desc = String.format(Locale.US, "%.1f MP  (%d × %d)", mp,
+                            size.getWidth(), size.getHeight());
+                }
+                Boolean flash = cc.get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
+                if (flash != null && flash) desc += "  •  flash";
+                rows.add(row("Câmera " + id + " (" + face + ")", desc));
+            }
+            section("Dispositivo", "📷 Câmeras", rows.toArray(new String[0][]));
+        } catch (Exception e) {
+            section("Dispositivo", "📷 Câmeras", row("Câmeras", "Não foi possível ler"));
+        }
+    }
+
+    private void collectNetwork() {
+        List<String[]> rows = new ArrayList<>();
+        try {
+            TelephonyManager tm = (TelephonyManager) getSystemService(TELEPHONY_SERVICE);
+            if (tm != null) {
+                rows.add(row("Operadora (rede)", tm.getNetworkOperatorName()));
+                rows.add(row("Operadora (SIM)", tm.getSimOperatorName()));
+            }
+        } catch (Exception ignored) { }
+        // IPs locais sem permissão, via interfaces de rede
+        try {
+            for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                if (!ni.isUp() || ni.isLoopback()) continue;
+                for (InetAddress addr : Collections.list(ni.getInetAddresses())) {
+                    if (addr.isLoopbackAddress()) continue;
+                    rows.add(row("IP (" + ni.getName() + ")", addr.getHostAddress()));
+                }
+            }
+        } catch (Exception ignored) { }
+        rows.add(row("Nome da rede Wi-Fi (SSID)", "Requer permissão"));
+        rows.add(row("Sinal / tipo de conexão", "Requer permissão"));
+        section("Sistema", "🌐 Rede", rows.toArray(new String[0][]));
+    }
+
+    private void collectSensors() {
+        SensorManager sm = (SensorManager) getSystemService(SENSOR_SERVICE);
+        List<Sensor> sensors = sm.getSensorList(Sensor.TYPE_ALL);
+        List<String[]> rows = new ArrayList<>();
+        rows.add(row("Quantidade", String.valueOf(sensors.size())));
+        for (Sensor s : sensors) {
+            String detail = sensorTypeName(s.getType()) + "  •  " + s.getVendor();
+            if (s.getPower() > 0) detail += "  •  " + trim(s.getPower()) + " mA";
+            rows.add(row(s.getName(), detail));
+        }
+        section("Sensores", "🧭 Sensores", rows.toArray(new String[0][]));
+    }
+
+    private String sensorTypeName(int type) {
+        switch (type) {
+            case Sensor.TYPE_ACCELEROMETER: return "Acelerômetro";
+            case Sensor.TYPE_MAGNETIC_FIELD: return "Magnetômetro";
+            case Sensor.TYPE_GYROSCOPE: return "Giroscópio";
+            case Sensor.TYPE_LIGHT: return "Luz ambiente";
+            case Sensor.TYPE_PRESSURE: return "Pressão";
+            case Sensor.TYPE_PROXIMITY: return "Proximidade";
+            case Sensor.TYPE_GRAVITY: return "Gravidade";
+            case Sensor.TYPE_LINEAR_ACCELERATION: return "Aceleração linear";
+            case Sensor.TYPE_ROTATION_VECTOR: return "Vetor de rotação";
+            case Sensor.TYPE_RELATIVE_HUMIDITY: return "Umidade";
+            case Sensor.TYPE_AMBIENT_TEMPERATURE: return "Temperatura";
+            case Sensor.TYPE_STEP_COUNTER: return "Contador de passos";
+            case Sensor.TYPE_STEP_DETECTOR: return "Detector de passos";
+            case Sensor.TYPE_HEART_RATE: return "Batimento cardíaco";
+            case Sensor.TYPE_GAME_ROTATION_VECTOR: return "Rotação (jogo)";
+            case Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR: return "Rotação geomagnética";
+            case Sensor.TYPE_SIGNIFICANT_MOTION: return "Movimento significativo";
+            case 22: // tilt detector return "Inclinação";
+            case 23: // wake gesture return "Gesto de acordar";
+            case 25: // pick up gesture return "Pegar o aparelho";
+            case Sensor.TYPE_STATIONARY_DETECT: return "Parado";
+            case Sensor.TYPE_MOTION_DETECT: return "Movimento";
+            case Sensor.TYPE_LOW_LATENCY_OFFBODY_DETECT: return "Fora do corpo";
+            default: return "Tipo " + type;
+        }
+    }
+
+    private void updateBattery(Intent bat) {
+        List<String[]> rows = new ArrayList<>();
         if (bat != null) {
             int level = bat.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
             int scale = bat.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
@@ -140,15 +298,50 @@ public class MainActivity extends Activity {
             int temp = bat.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
             int voltage = bat.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0);
             int health = bat.getIntExtra(BatteryManager.EXTRA_HEALTH, -1);
-            section("🔋 Bateria",
-                    row("Carga", pct + "%"),
-                    row("Estado", batteryStatus(status, plugged)),
-                    row("Temperatura", trim(temp / 10f) + " °C"),
-                    row("Voltagem", voltage + " mV"),
-                    row("Saúde", batteryHealth(health)));
+            rows.add(row("Carga", pct + "%"));
+            rows.add(row("Estado", batteryStatus(status, plugged)));
+            rows.add(row("Carregando", status == BatteryManager.BATTERY_STATUS_CHARGING
+                    || status == BatteryManager.BATTERY_STATUS_FULL ? "Sim" : "Não"));
+            if (Build.VERSION.SDK_INT >= 34) {
+                int cycles = bat.getIntExtra("cycle_count", -1);
+                rows.add(row("Ciclos", cycles >= 0 ? String.valueOf(cycles) : "Não informado"));
+            } else {
+                rows.add(row("Ciclos", "Não informado (Android < 14)"));
+            }
+            rows.add(row("Saúde", batteryHealth(health)));
+            rows.add(row("Temperatura", trim(temp / 10f) + " °C"));
+            rows.add(row("Voltagem", voltage + " mV"));
+            String tech = bat.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY);
+            if (tech != null) rows.add(row("Tecnologia", tech));
         }
-
-        reportText = buildReport();
+        BatteryManager bm = (BatteryManager) getSystemService(BATTERY_SERVICE);
+        if (bm != null) {
+            int current = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
+            if (current != Integer.MIN_VALUE && current != 0) {
+                rows.add(row("Corrente agora", trim(Math.abs(current) / 1000f) + " mA"));
+            }
+            long energy = bm.getLongProperty(BatteryManager.BATTERY_PROPERTY_ENERGY_COUNTER);
+            if (energy != Long.MIN_VALUE && energy > 0) {
+                rows.add(row("Energia restante", trim(energy / 1_000_000f) + " mWh"));
+            }
+        }
+        tabs.remove("Bateria");
+        // recoloca na posição certa da ordem das abas
+        Map<String, List<String[]>> ordered = new LinkedHashMap<>();
+        for (String t : TABS) {
+            if ("Bateria".equals(t)) {
+                List<String> flat = new ArrayList<>();
+                flat.add("🔋 Bateria (ao vivo)");
+                for (String[] r : rows) flat.add(r[0] + "\u0001" + r[1]);
+                List<String[]> list = new ArrayList<>();
+                list.add(flat.toArray(new String[0]));
+                ordered.put(t, list);
+            } else if (tabs.containsKey(t)) {
+                ordered.put(t, tabs.get(t));
+            }
+        }
+        tabs.clear();
+        tabs.putAll(ordered);
     }
 
     private String kernelVersion() {
@@ -250,12 +443,16 @@ public class MainActivity extends Activity {
     }
 
     private String buildReport() {
-        StringBuilder sb = new StringBuilder("Info do Dispositivo\n");
-        for (String[] sec : sections) {
-            sb.append("\n").append(sec[0]).append("\n");
-            for (int i = 1; i < sec.length; i++) {
-                String[] kv = sec[i].split("\u0001", 2);
-                sb.append("• ").append(kv[0]).append(": ").append(kv[1]).append("\n");
+        StringBuilder sb = new StringBuilder("Info do Dispositivo v2.0\n");
+        for (String tab : TABS) {
+            List<String[]> secs = tabs.get(tab);
+            if (secs == null) continue;
+            for (String[] sec : secs) {
+                sb.append("\n").append(sec[0]).append("\n");
+                for (int i = 1; i < sec.length; i++) {
+                    String[] kv = sec[i].split("\u0001", 2);
+                    sb.append("• ").append(kv[0]).append(": ").append(kv[1]).append("\n");
+                }
             }
         }
         return sb.toString().trim();
@@ -274,14 +471,10 @@ public class MainActivity extends Activity {
     }
 
     private View buildUi() {
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(BG);
-        scroll.setFillViewport(true);
-
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16), dp(24), dp(16), dp(24));
-        scroll.addView(root);
+        root.setBackgroundColor(BG);
+        root.setPadding(dp(16), dp(24), dp(16), dp(16));
 
         TextView title = new TextView(this);
         title.setText("Info do Dispositivo");
@@ -291,13 +484,44 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText(Build.MODEL + "  •  Android " + Build.VERSION.RELEASE + "  •  v1.0");
+        subtitle.setText(Build.MODEL + "  •  Android " + Build.VERSION.RELEASE + "  •  v2.0");
         subtitle.setTextColor(MUTED);
         subtitle.setTextSize(14);
-        subtitle.setPadding(0, dp(4), 0, dp(16));
+        subtitle.setPadding(0, dp(4), 0, dp(12));
         root.addView(subtitle);
 
-        for (String[] sec : sections) root.addView(card(sec));
+        // barra de abas
+        HorizontalScrollView tabScroll = new HorizontalScrollView(this);
+        tabScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout tabBar = new LinearLayout(this);
+        tabBar.setOrientation(LinearLayout.HORIZONTAL);
+        for (final String tab : TABS) {
+            Button b = new Button(this);
+            b.setText(tab);
+            b.setTextSize(14);
+            b.setAllCaps(false);
+            b.setPadding(dp(16), dp(8), dp(16), dp(8));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.rightMargin = dp(8);
+            b.setLayoutParams(lp);
+            b.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { showTab(tab); }
+            });
+            tabButtons.add(b);
+            tabBar.addView(b);
+        }
+        tabScroll.addView(tabBar);
+        root.addView(tabScroll);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(0, dp(12), 0, dp(8));
+        scroll.addView(content);
+        root.addView(scroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
         LinearLayout buttons = new LinearLayout(this);
         buttons.setOrientation(LinearLayout.HORIZONTAL);
@@ -307,7 +531,7 @@ public class MainActivity extends Activity {
         copy.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-                cm.setPrimaryClip(ClipData.newPlainText("Info do Dispositivo", reportText));
+                cm.setPrimaryClip(ClipData.newPlainText("Info do Dispositivo", buildReport()));
                 Toast.makeText(MainActivity.this, "Copiado!", Toast.LENGTH_SHORT).show();
             }
         });
@@ -317,7 +541,7 @@ public class MainActivity extends Activity {
                 Intent i = new Intent(Intent.ACTION_SEND);
                 i.setType("text/plain");
                 i.putExtra(Intent.EXTRA_SUBJECT, "Info do Dispositivo");
-                i.putExtra(Intent.EXTRA_TEXT, reportText);
+                i.putExtra(Intent.EXTRA_TEXT, buildReport());
                 startActivity(Intent.createChooser(i, "Compartilhar informações"));
             }
         });
@@ -330,7 +554,73 @@ public class MainActivity extends Activity {
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         root.addView(buttons);
 
-        return scroll;
+        return root;
+    }
+
+    private void showTab(String tab) {
+        currentTab = tab;
+        for (int i = 0; i < TABS.length; i++) {
+            Button b = tabButtons.get(i);
+            boolean active = TABS[i].equals(tab);
+            b.setBackground(rounded(active ? ACCENT : CARD, 20));
+            b.setTextColor(active ? Color.parseColor("#06222E") : MUTED);
+            b.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        }
+        content.removeAllViews();
+        List<String[]> secs = tabs.get(tab);
+        if (secs != null) for (String[] sec : secs) content.addView(card(sec));
+        if ("Tela".equals(tab)) {
+            Button test = makeButton("🎨 Teste de tela (cores)");
+            test.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { startScreenTest(); }
+            });
+            content.addView(test);
+            TextView hint = new TextView(this);
+            hint.setText("Toque para trocar a cor e procurar pixel morto/manchas. "
+                    + "Na última cor, toque para sair.");
+            hint.setTextColor(MUTED);
+            hint.setTextSize(13);
+            hint.setPadding(dp(4), dp(8), dp(4), 0);
+            content.addView(hint);
+        }
+    }
+
+    private void startScreenTest() {
+        final int[] colors = {Color.WHITE, Color.BLACK, Color.RED, Color.GREEN,
+                Color.BLUE, Color.GRAY, Color.YELLOW, Color.CYAN, Color.MAGENTA};
+        final String[] names = {"Branco", "Preto", "Vermelho", "Verde",
+                "Azul", "Cinza", "Amarelo", "Ciano", "Magenta"};
+        final TextView full = new TextView(this);
+        final int[] idx = {0};
+        full.setGravity(Gravity.CENTER);
+        full.setTextSize(16);
+        Runnable paint = new Runnable() {
+            @Override public void run() {
+                full.setBackgroundColor(colors[idx[0]]);
+                full.setTextColor(colors[idx[0]] == Color.BLACK ? Color.WHITE : Color.BLACK);
+                full.setText(names[idx[0]] + "  (" + (idx[0] + 1) + "/" + colors.length
+                        + ")\ntoque para continuar");
+            }
+        };
+        paint.run();
+        full.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                idx[0]++;
+                if (idx[0] >= colors.length) {
+                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+                    setContentView(buildUi());
+                    showTab("Tela");
+                } else {
+                    // reutiliza o mesmo Runnable via nova pintura
+                    full.setBackgroundColor(colors[idx[0]]);
+                    full.setTextColor(colors[idx[0]] == Color.BLACK ? Color.WHITE : Color.BLACK);
+                    full.setText(names[idx[0]] + "  (" + (idx[0] + 1) + "/" + colors.length
+                            + ")\ntoque para continuar");
+                }
+            }
+        });
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        setContentView(full);
     }
 
     private Button makeButton(String label) {

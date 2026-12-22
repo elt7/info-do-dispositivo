@@ -2,19 +2,28 @@
 
 Aplicativo Android simples e leve que mostra as principais informações do seu aparelho — **sem pedir nenhuma permissão**.
 
-Feito em Java puro, sem Gradle e sem bibliotecas externas: o APK final tem cerca de 21 KB.
+Feito em Java puro, sem Gradle e sem bibliotecas externas: o APK final tem cerca de 25 KB.
 
 ## O que ele mostra
 
-- **Aparelho** — modelo, fabricante, marca, dispositivo, hardware e placa
-- **Sistema** — versão do Android + nível de API, One UI (em aparelhos Samsung), patch de segurança, kernel, banda base, bootloader, build, fingerprint e tempo ligado
-- **Google Play Services** — versão instalada
-- **Tela** — resolução real, densidade (dpi), taxa de atualização (Hz) e tamanho aproximado em polegadas
-- **Processador e memória** — arquitetura (ABI), núcleos, RAM total e livre
-- **Armazenamento** — total, livre e usado
-- **Bateria** — porcentagem, estado, temperatura, voltagem e saúde
+Interface em **abas**: Dispositivo, Sistema, Tela, Bateria e Sensores.
+
+- **Dispositivo** — modelo, fabricante, marca, dispositivo, hardware e placa; processador (ABI, núcleos), RAM, armazenamento e **câmeras** (quantidade, frontal/traseira, megapixels, resolução e flash)
+- **Sistema** — versão do Android + nível de API, One UI (em aparelhos Samsung), patch de segurança, kernel, Google Play Services, banda base, bootloader, build, fingerprint, tempo ligado e **rede** (operadora e IPs locais; SSID/sinal aparecem como “requer permissão”, sem pedir nada)
+- **Tela** — resolução real, densidade (dpi), taxa de atualização (Hz), modos suportados, tamanho aproximado e **teste de tela** com cores em tela cheia para procurar pixel morto e manchas
+- **Bateria ao vivo** — porcentagem, estado, carregando ou não, **ciclos** (Android 14+, quando o aparelho informa), saúde, temperatura, voltagem, tecnologia, corrente e energia restante, atualizando em tempo real
+- **Sensores** — lista completa dos sensores do aparelho, com tipo, fabricante e consumo
 
 Visual escuro em cards, em português, com botões **Copiar tudo** e **Compartilhar** para enviar o relatório completo em texto.
+
+## Novidades da v2.0
+
+- Abas Dispositivo, Sistema, Tela, Bateria e Sensores
+- Bateria ao vivo, com ciclos, corrente e energia restante
+- Câmeras com megapixels e resolução
+- Rede: operadora e IPs locais, sem permissão
+- Teste de tela com cores em tela cheia
+- Continua com **zero permissões**
 
 ## Zero permissões
 
@@ -48,7 +57,7 @@ export ANDROID_HOME=/caminho/para/o/android-sdk
 ./build.sh
 ```
 
-O script gera `info-dispositivo-v1.apk` na raiz do projeto (dá para mudar com `OUTPUT=/outro/caminho.apk ./build.sh`), assinado com uma chave de debug gerada localmente (`debug.keystore`, criada na primeira execução e ignorada pelo git).
+O script gera `info-dispositivo-v2.apk` na raiz do projeto (dá para mudar com `OUTPUT=/outro/caminho.apk ./build.sh`), assinado com uma chave de debug gerada localmente (`debug.keystore`, criada na primeira execução e ignorada pelo git).
 
 > Se existir uma pasta `tools/` local com `tools/jdk` e `tools/sdk`, o script usa ela automaticamente quando `JAVA_HOME`/`ANDROID_HOME` não estão definidos.
 
@@ -68,11 +77,9 @@ O script gera `info-dispositivo-v1.apk` na raiz do projeto (dá para mudar com `
 
 ## Ideias para próximas versões
 
-- Abas (Dispositivo, Sistema, Tela, Bateria, Sensores)
-- Bateria ao vivo: ciclos, saúde e carregamento
-- Sensores do aparelho e câmeras (MP, resolução)
-- Rede: Wi-Fi, IP e operadora
-- Teste de tela: pixels mortos, toque e Hz real
+- Teste de toque (multitoque) e Hz medido em tempo real
+- Gráfico de bateria ao longo do tempo
+- Exportar relatório em PDF
 
 Contribuições são bem-vindas: abra uma issue ou um pull request.
 

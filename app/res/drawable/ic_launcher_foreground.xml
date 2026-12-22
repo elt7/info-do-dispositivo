@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- celular -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M38,22 h32 a6,6 0 0 1 6,6 v52 a6,6 0 0 1 -6,6 h-32 a6,6 0 0 1 -6,-6 v-52 a6,6 0 0 1 6,-6 z" />
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M38,30 h32 v40 h-32 z" />
+    <!-- "i" de informação -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,38 m-3.5,0 a3.5,3.5 0 1,0 7,0 a3.5,3.5 0 1,0 -7,0" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M50.5,46 h7 v16 h-7 z" />
+    <!-- botão home -->
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M54,78 m-2.5,0 a2.5,2.5 0 1,0 5,0 a2.5,2.5 0 1,0 -5,0" />
+</vector>

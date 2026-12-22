@@ -1,0 +1,23 @@
+# Ferramentas locais (JDK + Android SDK baixados para compilar aqui)
+tools/
+
+# Saída do build
+build/
+*.apk
+*.aab
+
+# Chaves de assinatura — nunca commitar
+*.keystore
+*.jks
+key.properties
+
+# Gradle / IDE (caso o projeto migre um dia)
+.gradle/
+local.properties
+.idea/
+*.iml
+
+# Sistema
+.DS_Store
+Thumbs.db
+*.idsig
